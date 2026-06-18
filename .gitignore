@@ -26,3 +26,8 @@ packaged.yaml
 *.swp
 .DS_Store
 Thumbs.db
+
+# Variáveis de Ambiente
+.env
+.env.*
+!.env.example

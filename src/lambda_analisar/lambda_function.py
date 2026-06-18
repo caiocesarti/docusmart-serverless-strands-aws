@@ -63,12 +63,12 @@ def extrair_texto_do_documento(bucket: str, key: str) -> str:
 
 @tool
 def salvar_resultado_dynamodb(resultado: dict) -> str:
-    """Salva o resultado da análise no DynamoDB e retorna o ID gerado."""
+    """Salva o resultado da análise no DynamoDB e retorna os dados completos salvos em JSON."""
     dynamo = boto3.resource('dynamodb')
     table = dynamo.Table(os.environ['DYNAMO_TABLE_NAME'])
     resultado['id'] = str(uuid.uuid4())    
     table.put_item(Item=resultado)
-    return resultado['id']
+    return json.dumps(resultado, default=str)
 
 
 # --- Handler principal ---
