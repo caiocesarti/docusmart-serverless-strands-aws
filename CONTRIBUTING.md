@@ -1,31 +1,30 @@
 # Como Contribuir
 
-Obrigado pelo seu interesse em contribuir com o **DocuSmart**!
+Obrigado pelo interesse em contribuir com o **DocuSmart**!
 
-Este projeto é um micro-pipeline serverless focado em análise de documentos via Amazon Strands Agents e AWS. 
+## Fluxo sugerido
 
-## O que você pode fazer
-1. **Reportar Bugs:** Abra uma *Issue* detalhando o problema, como reproduzi-lo e informações do seu ambiente.
-2. **Sugerir Melhorias:** Adicione sugestões na aba de *Issues*. Novas ferramentas para os Agentes Strands são sempre bem-vindas!
-3. **Enviar Código:** Caso resolva algum bug ou adicione uma feature.
-
-## Passos para submeter código (Pull Request)
-
-1. Faça um **Fork** do repositório.
-2. Crie uma branch para a sua feature (`git checkout -b feature/minha-feature`).
-3. Instale as dependências locais:
+1. Faça um **Fork** do repositório e crie uma branch a partir da `main`:
    ```bash
+   git checkout -b feat/descricao-curta
+   ```
+2. Crie um ambiente virtual Python 3.12 e instale as dependências de desenvolvimento:
+   ```bash
+   python -m venv .venv
    pip install -r requirements.txt
    ```
-4. Escreva testes para a nova funcionalidade na pasta `tests/`.
-5. Rode os testes localmente usando `pytest`.
-6. Faça o commit das suas alterações (`git commit -m 'feat: adiciona nova funcionalidade X'`).
-7. Faça um push para a branch (`git push origin feature/minha-feature`).
-8. Abra o Pull Request!
+3. Implemente sua alteração mantendo as funções Lambda enxutas, tipadas e cobertas por testes unitários offline (com mocks em `tests/`).
+4. Execute os mesmos checks do CI antes de abrir o Pull Request:
+   ```bash
+   ruff check .
+   ruff format --check .
+   pytest -v
+   cfn-lint template.yaml
+   ```
+5. Use [Conventional Commits](https://www.conventionalcommits.org/) (`feat:`, `fix:`, `refactor:`, `test:`, `docs:`, `ci:`) e abra o Pull Request descrevendo o contexto e o que foi validado.
 
-## Estilo de Código
-- Usamos Python 3.12.
-- Siga a PEP 8 sempre que possível.
-- As Lambdas buscam manter-se independentes, garantindo fácil implantação manual ou via SAM.
+## Diretrizes técnicas
 
-Agradeço imensamente!
+- **Python 3.12** com type hints e formatação padronizada pelo `ruff`.
+- **Segurança por padrão:** evite policies `*FullAccess` no `template.yaml` e valide toda entrada externa.
+- **Empacotamento limpo:** `boto3` (runtime Lambda) e `strands-agents` (Lambda Layer) não devem ser duplicados em `src/lambda_*/requirements.txt`.
