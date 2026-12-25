@@ -8,8 +8,9 @@ __pycache__/
 *.pyd
 .Python
 
-# Ferramentas
+# Qualidade e testes
 .pytest_cache/
+.ruff_cache/
 .coverage
 coverage.xml
 htmlcov/
@@ -27,7 +28,7 @@ packaged.yaml
 .DS_Store
 Thumbs.db
 
-# Variáveis de Ambiente
+# Variáveis de ambiente
 .env
 .env.*
 !.env.example

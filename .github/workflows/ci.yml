@@ -1,4 +1,4 @@
-name: CI Pipeline
+name: CI
 
 on:
   push:
@@ -8,32 +8,37 @@ on:
     branches:
       - main
 
+permissions:
+  contents: read
+
 jobs:
-  test:
+  quality-and-tests:
+    name: Lint, Testes e Validação SAM
     runs-on: ubuntu-latest
-    
+
     steps:
-    - name: Checkout Repository
-      uses: actions/checkout@v3
+      - name: Checkout do repositório
+        uses: actions/checkout@v4
 
-    - name: Set up Python 3.12
-      uses: actions/setup-python@v4
-      with:
-        python-version: '3.12'
+      - name: Configurar Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: requirements.txt
 
-    - name: Install dependencies
-      run: |
-        python -m pip install --upgrade pip
-        pip install -r requirements.txt
-        pip install pytest pytest-mock
-        # Simula o Layer do Strands e Boto3 no ambiente de CI para os testes passarem
-        pip install strands boto3
+      - name: Instalar dependências de desenvolvimento
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
 
-    - name: Check syntax
-      run: |
-        python -m py_compile src/lambda_analisar/lambda_function.py
-        python -m py_compile src/lambda_consultar/lambda_function.py
+      - name: Lint e formatação (Ruff)
+        run: |
+          ruff check .
+          ruff format --check .
 
-    - name: Run Tests
-      run: |
-        pytest tests/
+      - name: Executar testes unitários (Pytest)
+        run: pytest -v
+
+      - name: Validar template AWS SAM / CloudFormation (cfn-lint)
+        run: cfn-lint template.yaml
