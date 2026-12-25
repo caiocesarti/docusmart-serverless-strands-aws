@@ -1,24 +1,30 @@
-import streamlit as st
+"""Interface web em Streamlit para triagem e consulta de sinistros no DocuSmart."""
+
+from __future__ import annotations
+
+import html
+import os
+import time
+import urllib.parse
+import uuid
+from pathlib import Path
+from typing import Any
+
 import boto3
 import requests
-import os
-import uuid
-import time
+import streamlit as st
 from dotenv import load_dotenv
 
-# Carrega variáveis de ambiente
 load_dotenv()
 
-# Configuração da Página
 st.set_page_config(
     page_title="DocuSmart Seguros",
     page_icon="🛡️",
     layout="wide",
-    initial_sidebar_state="collapsed"
+    initial_sidebar_state="collapsed",
 )
 
-# Estilos Customizados (Light SaaS Premium Mode)
-st.markdown("""
+CUSTOM_CSS = """
 <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@600;700&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
 <style>
   html, body, .stApp { font-family: 'Inter', sans-serif; background: #F1F5F9; }
@@ -65,183 +71,245 @@ st.markdown("""
   td:last-child { color: #334155; font-family: 'JetBrains Mono', monospace; }
   .hack-footer { text-align: center; background: transparent; padding: 20px 0; margin-top: 40px; font-family: 'Inter', sans-serif; font-size: 0.85rem; color: #64748B; }
 </style>
-""", unsafe_allow_html=True)
+"""
 
-# Lógica de variáveis
-api_url = os.getenv("DOCUSMART_API_URL", "")
-s3_bucket = os.getenv("DOCUSMART_S3_BUCKET", "")
+st.markdown(CUSTOM_CSS, unsafe_allow_html=True)
 
-# 🔷 HERO HEADER
-st.markdown("""
+API_URL = os.getenv("DOCUSMART_API_URL", "").strip().rstrip("/")
+S3_BUCKET = os.getenv("DOCUSMART_S3_BUCKET", "").strip()
+API_TIMEOUT_SECONDS = 35
+
+
+@st.cache_resource
+def get_s3_client() -> Any:
+    return boto3.client("s3")
+
+
+def _esc(value: Any) -> str:
+    return html.escape(str(value), quote=True)
+
+
+def render_analysis_result(
+    resultado: dict[str, Any],
+    banner_message: str,
+) -> None:
+    st.markdown(
+        f'<div class="success-banner"><span style="font-size:1.3rem;">✅</span> {_esc(banner_message)}</div>',
+        unsafe_allow_html=True,
+    )
+
+    col1, col2 = st.columns([1, 1.8])
+    with col1:
+        tipo = _esc(str(resultado.get("tipo_documento", "Não Identificado")).upper())
+        protocolo = _esc(resultado.get("id", "N/A"))
+        data_proc = _esc(resultado.get("processado_em", "N/A"))
+        st.markdown(
+            f"""
+<div class="light-card">
+<div class="label-muted">Classificação Automática</div>
+<div class="badge-bo">{tipo}</div>
+<div class="label-muted">Protocolo de Auditoria</div>
+<div class="value-mono">{protocolo}</div>
+<div class="label-muted">Data da Automação</div>
+<div class="value-mono">{data_proc}</div>
+</div>
+""",
+            unsafe_allow_html=True,
+        )
+
+    with col2:
+        resumo = _esc(resultado.get("resumo", "Resumo indisponível."))
+        st.markdown(
+            f"""
+<div class="light-card-right">
+<div class="label-muted" style="margin-bottom:8px;">Resumo do Caso (Gerado por IA)</div>
+<div class="summary-text">{resumo}</div>
+</div>
+""",
+            unsafe_allow_html=True,
+        )
+
+        st.markdown(
+            '<div class="section-title" style="margin-top:2rem; font-size:1.2rem;">'
+            "<span>🔍 Dados Estru</span>turados Extraídos</div>",
+            unsafe_allow_html=True,
+        )
+
+        campos = resultado.get("campos_extraidos")
+        if isinstance(campos, dict) and campos:
+            rows = []
+            for field_name, field_value in campos.items():
+                if isinstance(field_value, list):
+                    formatted = ", ".join(str(item) for item in field_value)
+                else:
+                    formatted = str(field_value)
+                label = _esc(str(field_name).replace("_", " ").title())
+                rows.append(f"<tr><td>{label}</td><td>{_esc(formatted)}</td></tr>")
+            table_html = (
+                "<table><thead><tr><th>Campo</th><th>Valor Identificado</th></tr></thead>"
+                f"<tbody>{''.join(rows)}</tbody></table>"
+            )
+            st.markdown(table_html, unsafe_allow_html=True)
+        else:
+            st.markdown(
+                "<p style='color: #64748B; font-style: italic; font-size: 0.9rem;'>"
+                "Nenhum dado estruturado localizado.</p>",
+                unsafe_allow_html=True,
+            )
+
+
+st.markdown(
+    """
 <div class="hero-block">
 <div class="logo-container">🛡️</div>
 <div class="hero-title">DocuSmart Seguros</div>
 <div class="hero-subtitle">Portal do Analista &middot; Triagem Automatizada com IA Generativa</div>
 <div class="hero-divider"></div>
 </div>
-""", unsafe_allow_html=True)
+""",
+    unsafe_allow_html=True,
+)
 
-# Abas focadas no negócio
 tab1, tab2 = st.tabs(["📤 Painel de Triagem", "🔎 Auditoria e Consultas"])
 
-# ==========================================
-# ABA 1: PAINEL DE TRIAGEM
-# ==========================================
 with tab1:
-    
-    st.markdown("""
+    st.markdown(
+        """
 <div class="upload-wrapper">
 <div class="upload-label">📎 Envie o documento do sinistro</div>
-<div class="upload-hint">Formatos aceitos: PNG, PDF, JPG</div>
+<div class="upload-hint">Formatos aceitos: PDF, PNG, JPG</div>
 </div>
-""", unsafe_allow_html=True)
-    
-    uploaded_files = st.file_uploader(" ", type=['pdf', 'png', 'jpg', 'jpeg'], accept_multiple_files=True, label_visibility="collapsed")
-    
+""",
+        unsafe_allow_html=True,
+    )
+
+    uploaded_files = st.file_uploader(
+        "Documentos de sinistro",
+        type=["pdf", "png", "jpg", "jpeg"],
+        accept_multiple_files=True,
+        label_visibility="collapsed",
+    )
+
     if uploaded_files:
-        btn_label = "Iniciar Análise de Lote" if len(uploaded_files) > 1 else "Iniciar Análise de IA"
+        btn_label = (
+            "Iniciar Análise de Lote" if len(uploaded_files) > 1 else "Iniciar Análise de IA"
+        )
         if st.button(btn_label, type="primary"):
-            if not api_url or not s3_bucket:
-                st.error("Erro de sistema: Credenciais de API não configuradas.")
+            if not API_URL or not S3_BUCKET:
+                st.error(
+                    "Configuração ausente: defina DOCUSMART_API_URL e DOCUSMART_S3_BUCKET no arquivo .env."
+                )
             else:
-                global_start_time = time.time()
-                for idx, uploaded_file in enumerate(uploaded_files):
-                    st.markdown(f"<div class='section-title'><span>📄 Arquivo {idx+1}:</span> {uploaded_file.name}</div>", unsafe_allow_html=True)
-                    
-                    upload_success = False
-                    s3_key = ""
-                    
+                s3_client = get_s3_client()
+                batch_start = time.monotonic()
+                succeeded = 0
+                failed = 0
+
+                for idx, uploaded_file in enumerate(uploaded_files, start=1):
+                    safe_name = _esc(uploaded_file.name)
+                    st.markdown(
+                        f"<div class='section-title'><span>📄 Arquivo {idx}:</span> {safe_name}</div>",
+                        unsafe_allow_html=True,
+                    )
+
                     progress_bar = st.progress(0)
                     status_text = st.empty()
-                    
-                    status_text.markdown(f"*Carregando de forma segura no cofre digital...*")
-                    s3_client = boto3.client('s3')
-                    file_extension = uploaded_file.name.split('.')[-1]
-                    s3_key = f"uploads/{uuid.uuid4()}.{file_extension}"
-                    
+                    status_text.markdown("*Enviando arquivo para o Amazon S3...*")
+
+                    extension = Path(uploaded_file.name).suffix.lower() or ".pdf"
+                    s3_key = f"uploads/{uuid.uuid4()}{extension}"
+
                     try:
-                        s3_client.upload_fileobj(uploaded_file, s3_bucket, s3_key)
-                        upload_success = True
-                        progress_bar.progress(30)
-                    except Exception as e:
-                        st.error(f"Erro de comunicação com o servidor seguro: {str(e)}")
+                        s3_client.upload_fileobj(uploaded_file, S3_BUCKET, s3_key)
+                        progress_bar.progress(35)
+                    except Exception as exc:
+                        progress_bar.empty()
+                        status_text.empty()
+                        failed += 1
+                        st.error(f"Falha no upload para o S3: {exc}")
+                        st.divider()
+                        continue
 
-                    if upload_success:
-                        status_text.markdown("*Acionando Agentes de IA para leitura e extração (OCR)...*")
-                        try:
-                            start_time = time.time()
-                            payload = {"bucket": s3_bucket, "key": s3_key}
-                            
-                            response = requests.post(f"{api_url.rstrip('/')}/analisar-sinistro", json=payload, timeout=90)
-                            
-                            end_time = time.time()
-                            tempo_execucao = round(end_time - start_time, 1)
-                            progress_bar.progress(100)
-                            status_text.empty()
-                            progress_bar.empty()
-                            
-                            if response.status_code == 200:
-                                resultado = response.json()
-                                
-                                # ✅ SUCCESS BANNER
-                                st.markdown("""
-<div class="success-banner">
-<span style="font-size:1.3rem;">✅</span> Documento processado e validado pelas regras de negócio!
-</div>
-""", unsafe_allow_html=True)
-                                
-                                col1, col2 = st.columns([1, 1.8])
-                                
-                                with col1:
-                                    tipo = resultado.get('tipo_documento', 'Não Identificado').upper()
-                                    prot = resultado.get('id', 'N/A')
-                                    dta = resultado.get('processado_em', 'N/A')
-                                    
-                                    st.markdown(f"""
-<div class="light-card">
-<div class="label-muted">Classificação Automática</div>
-<div class="badge-bo">{tipo}</div>
-<div class="label-muted">Protocolo de Auditoria</div>
-<div class="value-mono">{prot}</div>
-<div class="label-muted">Data da Automação</div>
-<div class="value-mono">{dta}</div>
-</div>
-""", unsafe_allow_html=True)
-                                
-                                with col2:
-                                    resumo = resultado.get('resumo', 'Resumo indisponível.')
-                                    st.markdown(f"""
-<div class="light-card-right">
-<div class="label-muted" style="margin-bottom:8px;">Resumo do Caso (Gerado por IA)</div>
-<div class="summary-text">{resumo}</div>
-</div>
-""", unsafe_allow_html=True)
-                                    
-                                    st.markdown('<div class="section-title" style="margin-top:2rem; font-size:1.2rem;"><span>🔍 Dados Estru</span>turados Extraídos</div>', unsafe_allow_html=True)
-                                    
-                                    campos = resultado.get('campos_extraidos', {})
-                                    if campos:
-                                        md_table = "<table><thead><tr><th>Campo</th><th>Valor Identificado</th></tr></thead><tbody>"
-                                        for key, value in campos.items():
-                                            if isinstance(value, list):
-                                                value = ", ".join(value)
-                                            md_table += f"<tr><td>{key.replace('_', ' ').title()}</td><td>{value}</td></tr>"
-                                        md_table += "</tbody></table>"
-                                        st.markdown(md_table, unsafe_allow_html=True)
-                                    else:
-                                        st.markdown("<p style='color: #64748B; font-style: italic; font-size: 0.9rem;'>Nenhum dado estruturado localizado.</p>", unsafe_allow_html=True)
-                                    
-                            else:
-                                st.error(f"Ocorreu uma falha no processamento. Status: {response.status_code}")
-                        except Exception as e:
-                            st.error(f"Erro de conexão com os Agentes: {str(e)}")
+                    status_text.markdown(
+                        "*Executando OCR (Textract) e agente Strands (Bedrock)...*"
+                    )
+                    try:
+                        item_start = time.monotonic()
+                        response = requests.post(
+                            f"{API_URL}/analisar-sinistro",
+                            json={"bucket": S3_BUCKET, "key": s3_key},
+                            timeout=API_TIMEOUT_SECONDS,
+                        )
+                        elapsed = round(time.monotonic() - item_start, 1)
+                        progress_bar.progress(100)
+                        status_text.empty()
+                        progress_bar.empty()
+
+                        if response.status_code == 200:
+                            succeeded += 1
+                            render_analysis_result(
+                                response.json(),
+                                f"Documento processado em {elapsed}s e salvo no DynamoDB!",
+                            )
+                        else:
+                            failed += 1
+                            st.error(
+                                f"Falha no processamento (HTTP {response.status_code}): {response.text}"
+                            )
+                    except requests.RequestException as exc:
+                        progress_bar.empty()
+                        status_text.empty()
+                        failed += 1
+                        st.error(f"Erro de comunicação com a API: {exc}")
+
                     st.divider()
-                
-                global_end_time = time.time()
-                lote_time = round(global_end_time - global_start_time, 1)
-                num_docs = len(uploaded_files)
-                st.toast(f"✅ {num_docs} documento(s) analisado(s) em {lote_time} segundos!", icon="🚀")
-                st.success(f"**Análise em lote concluída:** {num_docs} documento(s) processado(s) com sucesso em {lote_time} segundos.")
 
-# ==========================================
-# ABA 2: CONSULTAR HISTÓRICO
-# ==========================================
+                batch_elapsed = round(time.monotonic() - batch_start, 1)
+                total = len(uploaded_files)
+                if failed == 0:
+                    st.toast(
+                        f"✅ {succeeded} documento(s) analisado(s) em {batch_elapsed}s!", icon="🚀"
+                    )
+                    st.success(
+                        f"**Análise concluída:** {succeeded}/{total} documento(s) processado(s) em {batch_elapsed}s."
+                    )
+                else:
+                    st.warning(
+                        f"**Lote finalizado com pendências:** {succeeded} sucesso(s) e {failed} falha(s) em {batch_elapsed}s."
+                    )
+
 with tab2:
-    st.markdown("<p style='color:#64748B; font-family:Inter;'>Recupere pareceres automatizados anteriores fornecendo o número do protocolo.</p>", unsafe_allow_html=True)
+    st.markdown(
+        "<p style='color:#64748B; font-family:Inter;'>Recupere pareceres anteriores informando o protocolo (UUID) gerado na análise.</p>",
+        unsafe_allow_html=True,
+    )
     search_id = st.text_input("Número do Protocolo (ID):")
-    
+
     if st.button("Recuperar Parecer", type="primary"):
-        if not api_url:
-            st.error("Erro: API não configurada.")
-        elif not search_id:
+        cleaned_id = search_id.strip()
+        if not API_URL:
+            st.error("Configuração ausente: defina DOCUSMART_API_URL no arquivo .env.")
+        elif not cleaned_id:
             st.warning("Por favor, informe o protocolo.")
         else:
-            with st.spinner("Localizando registro seguro..."):
+            with st.spinner("Consultando registro no DynamoDB..."):
                 try:
-                    response = requests.get(f"{api_url.rstrip('/')}/sinistro/{search_id}", timeout=15)
+                    encoded_id = urllib.parse.quote(cleaned_id, safe="")
+                    response = requests.get(f"{API_URL}/sinistro/{encoded_id}", timeout=15)
                     if response.status_code == 200:
-                        resultado = response.json()
-                        st.markdown("""
-<div class="success-banner" style="margin-bottom: 1rem;">
-<span style="font-size:1.3rem;">✅</span> Registro localizado com sucesso!
-</div>
-""", unsafe_allow_html=True)
-                        
-                        st.info(f"**Documento:** {resultado.get('tipo_documento', 'N/A')}")
-                        st.write(f"**Resumo:** {resultado.get('resumo', 'N/A')}")
-                        st.write(f"**Data do Processamento:** {resultado.get('processado_em', 'N/A')}")
+                        render_analysis_result(response.json(), "Registro localizado com sucesso!")
                     elif response.status_code == 404:
                         st.error("Nenhum parecer encontrado para este protocolo.")
                     else:
-                        st.error(f"Falha ao consultar. (Status {response.status_code})")
-                except Exception as e:
-                    st.error(f"Erro na requisição: {str(e)}")
+                        st.error(f"Falha ao consultar (HTTP {response.status_code}).")
+                except requests.RequestException as exc:
+                    st.error(f"Erro na requisição: {exc}")
 
-# ==========================================
-# RODAPÉ (FOOTER)
-# ==========================================
-st.markdown("""
+st.markdown(
+    """
 <div class="hack-footer">
-Desenvolvido pela Equipe 8 &middot; Hackathon 2026
+DocuSmart &middot; AWS Serverless + Amazon Strands Agents SDK
 </div>
-""", unsafe_allow_html=True)
+""",
+    unsafe_allow_html=True,
+)
