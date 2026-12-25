@@ -1,2 +1,4 @@
-strands
-boto3
+# Dependencias de runtime fornecidas pelo ambiente AWS Lambda:
+# - boto3 / botocore: incluidos nativamente no runtime Python 3.12
+# - strands-agents: fornecido via Lambda Layer configurado em template.yaml
+# Mantenha este arquivo sem duplicatas para evitar pacotes desnecessarios no `sam build`.

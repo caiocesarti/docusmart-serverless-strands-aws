@@ -1,31 +1,69 @@
 AWSTemplateFormatVersion: "2010-09-09"
 Transform: AWS::Serverless-2016-10-31
 Description: >
-  DocuSmart - Analisador de Sinistros com Agentes Strands.
-  Template opcional para deploy via AWS SAM.
+  DocuSmart - Triagem automatizada de documentos de sinistro com Strands Agents SDK,
+  Amazon Textract, Amazon Bedrock e AWS Serverless.
+
+Parameters:
+  Environment:
+    Type: String
+    Default: dev
+    AllowedValues:
+      - dev
+      - staging
+      - prod
+    Description: Ambiente de deploy utilizado como sufixo nos recursos.
+
+  BedrockModelId:
+    Type: String
+    Default: us.amazon.nova-lite-v1:0
+    Description: ID do inference profile ou foundation model no Amazon Bedrock.
+
+  StrandsLayerArn:
+    Type: String
+    Default: arn:aws:lambda:us-east-1:856699698935:layer:strands-agents-py3_12-x86_64:2
+    Description: ARN do Lambda Layer do Strands Agents SDK (Python 3.12, x86_64).
+
+  LogRetentionDays:
+    Type: Number
+    Default: 14
+    AllowedValues:
+      - 1
+      - 3
+      - 5
+      - 7
+      - 14
+      - 30
+      - 60
+      - 90
+    Description: Dias de retencao de logs no CloudWatch.
 
 Globals:
   Function:
-    Timeout: 60
-    MemorySize: 512
     Runtime: python3.12
     Architectures:
       - x86_64
+    MemorySize: 512
+    Timeout: 29
+    LoggingConfig:
+      LogFormat: JSON
     Environment:
       Variables:
         DYNAMO_TABLE_NAME: !Ref ResultadosTable
         DOCUMENTS_BUCKET: !Ref DocumentosBucket
+        BEDROCK_MODEL_ID: !Ref BedrockModelId
+        LOG_LEVEL: INFO
 
 Resources:
   # ---------------------------------------------
-  # S3 Bucket
+  # S3 Bucket (Documentos de Sinistro)
   # ---------------------------------------------
   DocumentosBucket:
     Type: AWS::S3::Bucket
     DeletionPolicy: Retain
     UpdateReplacePolicy: Retain
     Properties:
-      BucketName: !Sub docusmart-sinistros-${AWS::AccountId}
+      BucketName: !Sub "docusmart-${Environment}-docs-${AWS::AccountId}-${AWS::Region}"
       PublicAccessBlockConfiguration:
         BlockPublicAcls: true
         BlockPublicPolicy: true
@@ -37,16 +75,40 @@ Resources:
               SSEAlgorithm: AES256
       VersioningConfiguration:
         Status: Enabled
+      LifecycleConfiguration:
+        Rules:
+          - Id: ExpireNoncurrentVersions
+            Status: Enabled
+            NoncurrentVersionExpiration:
+              NoncurrentDays: 30
+
+  DocumentosBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref DocumentosBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: EnforceTLSOnly
+            Effect: Deny
+            Principal: "*"
+            Action: "s3:*"
+            Resource:
+              - !GetAtt DocumentosBucket.Arn
+              - !Sub "${DocumentosBucket.Arn}/*"
+            Condition:
+              Bool:
+                aws:SecureTransport: false
 
   # ---------------------------------------------
-  # DynamoDB Table
+  # DynamoDB Table (Resultados de Analise)
   # ---------------------------------------------
   ResultadosTable:
     Type: AWS::DynamoDB::Table
     DeletionPolicy: Retain
     UpdateReplacePolicy: Retain
     Properties:
-      TableName: sinistros-resultados-sam
+      TableName: !Sub "docusmart-${Environment}-resultados"
       AttributeDefinitions:
         - AttributeName: id
           AttributeType: S
@@ -56,30 +118,73 @@ Resources:
       BillingMode: PAY_PER_REQUEST
       SSESpecification:
         SSEEnabled: true
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
 
   # ---------------------------------------------
-  # API Gateway
+  # API Gateway (HTTP API v2)
   # ---------------------------------------------
   DocusmartApi:
     Type: AWS::Serverless::HttpApi
     Properties:
-      StageName: default
+      StageName: "$default"
 
   # ---------------------------------------------
-  # Lambda 1: Analisar
+  # CloudWatch Log Groups (Retencao Explicita)
+  # ---------------------------------------------
+  AnalisarLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/docusmart-${Environment}-analisar"
+      RetentionInDays: !Ref LogRetentionDays
+
+  ConsultarLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/docusmart-${Environment}-consultar"
+      RetentionInDays: !Ref LogRetentionDays
+
+  # ---------------------------------------------
+  # Lambda 1: Analisar (POST /analisar-sinistro)
   # ---------------------------------------------
   AnalisarFunction:
     Type: AWS::Serverless::Function
     Properties:
+      FunctionName: !Sub "docusmart-${Environment}-analisar"
       CodeUri: src/lambda_analisar/
       Handler: lambda_function.lambda_handler
       Layers:
-        - arn:aws:lambda:us-east-1:856699698935:layer:strands-agents-py3_12-x86_64:2
+        - !Ref StrandsLayerArn
+      LoggingConfig:
+        LogFormat: JSON
+        LogGroup: !Ref AnalisarLogGroup
       Policies:
-        - AmazonTextractFullAccess
-        - AmazonDynamoDBFullAccess
-        - AmazonS3ReadOnlyAccess
-        - AmazonBedrockFullAccess
+        - Statement:
+            - Sid: ReadClaimDocuments
+              Effect: Allow
+              Action:
+                - s3:GetObject
+              Resource: !Sub "${DocumentosBucket.Arn}/*"
+            - Sid: WriteAnalysisResults
+              Effect: Allow
+              Action:
+                - dynamodb:PutItem
+              Resource: !GetAtt ResultadosTable.Arn
+            - Sid: ExtractDocumentText
+              Effect: Allow
+              Action:
+                - textract:DetectDocumentText
+                - textract:StartDocumentTextDetection
+                - textract:GetDocumentTextDetection
+              Resource: "*"
+            - Sid: InvokeBedrockModel
+              Effect: Allow
+              Action:
+                - bedrock:InvokeModel
+                - bedrock:InvokeModelWithResponseStream
+              Resource:
+                - !Sub "arn:${AWS::Partition}:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/${BedrockModelId}"
+                - !Sub "arn:${AWS::Partition}:bedrock:*::foundation-model/amazon.nova-*"
       Events:
         ApiEvent:
           Type: HttpApi
@@ -89,15 +194,26 @@ Resources:
             Method: POST
 
   # ---------------------------------------------
-  # Lambda 2: Consultar
+  # Lambda 2: Consultar (GET /sinistro/{id})
   # ---------------------------------------------
   ConsultarFunction:
     Type: AWS::Serverless::Function
     Properties:
+      FunctionName: !Sub "docusmart-${Environment}-consultar"
       CodeUri: src/lambda_consultar/
       Handler: lambda_function.lambda_handler
+      MemorySize: 256
+      Timeout: 10
+      LoggingConfig:
+        LogFormat: JSON
+        LogGroup: !Ref ConsultarLogGroup
       Policies:
-        - AmazonDynamoDBFullAccess
+        - Statement:
+            - Sid: ReadAnalysisResult
+              Effect: Allow
+              Action:
+                - dynamodb:GetItem
+              Resource: !GetAtt ResultadosTable.Arn
       Events:
         ApiEvent:
           Type: HttpApi
@@ -108,5 +224,13 @@ Resources:
 
 Outputs:
   ApiEndpoint:
-    Description: "API Gateway endpoint URL"
-    Value: !Sub "https://${DocusmartApi}.execute-api.${AWS::Region}.amazonaws.com/"
+    Description: "URL base da HTTP API do DocuSmart"
+    Value: !Sub "https://${DocusmartApi}.execute-api.${AWS::Region}.amazonaws.com"
+
+  DocumentosBucketName:
+    Description: "Nome do bucket S3 para upload de documentos de sinistro"
+    Value: !Ref DocumentosBucket
+
+  ResultadosTableName:
+    Description: "Nome da tabela DynamoDB com os resultados das analises"
+    Value: !Ref ResultadosTable

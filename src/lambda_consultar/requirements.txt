@@ -1,1 +1,2 @@
-boto3
+# Dependencias de runtime fornecidas pelo ambiente AWS Lambda:
+# - boto3 / botocore: incluidos nativamente no runtime Python 3.12
